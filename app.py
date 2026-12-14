@@ -26,6 +26,13 @@ def connect():
 with closing(connect()) as db, db:
     db.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL)")
 
+with closing(connect()) as db, db:
+    db.execute("""CREATE TABLE IF NOT EXISTS predictions (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+        card TEXT NOT NULL, confidence REAL NOT NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )""")
+
 class User(UserMixin):
     def __init__(self, row):
         self.id = row["id"]
@@ -87,6 +94,47 @@ def dashboard():
 def logout():
     logout_user()
     return redirect(url_for("index"))
+
+@app.get("/history")
+@login_required
+def history():
+    with closing(connect()) as db:
+        rows = db.execute("SELECT * FROM predictions WHERE user_id=? ORDER BY id DESC", (current_user.id,)).fetchall()
+    return render_template("history.html", rows=rows)
+
+@app.post("/history/clear")
+@login_required
+def clear_history():
+    with closing(connect()) as db, db:
+        db.execute("DELETE FROM predictions WHERE user_id=?", (current_user.id,))
+    flash("История очищена.")
+    return redirect(url_for("history"))
+
+@app.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile():
+    if request.method == "POST":
+        name = request.form.get("username", "").strip().lower()
+        old = request.form.get("old_password", "")
+        new = request.form.get("new_password", "")
+        with closing(connect()) as db, db:
+            row = db.execute("SELECT * FROM users WHERE id=?", (current_user.id,)).fetchone()
+            if not row or len(old)>128 or not check_password_hash(row["password"], old):
+                flash("Неверный текущий пароль.")
+            elif not 3 <= len(name) <= 50 or (new and not 8 <= len(new) <= 128):
+                flash("Логин: 3–50 символов; новый пароль: 8–128.")
+            else:
+                try:
+                    db.execute("UPDATE users SET username=?, password=? WHERE id=?", (name, generate_password_hash(new) if new else row["password"], current_user.id))
+                    flash("Профиль обновлён.")
+                    return redirect(url_for("profile"))
+                except sqlite3.IntegrityError:
+                    flash("Логин уже занят.")
+    return render_template("profile.html")
+
+@app.get("/about")
+def about():
+    return render_template("about.html")
 
 if __name__ == "__main__":
     app.run(debug=False)
