@@ -1,0 +1,11 @@
+.ipynb_checkpoints/
+__pycache__/
+archive/
+train/
+valid/
+test/
+cards_results/
+.venv/
+.env
+*.pth
+*.pt
