@@ -15,7 +15,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 app = Flask(__name__)
 app.config.update(SECRET_KEY=os.environ["SECRET_KEY"], SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.getenv("HTTPS_ONLY")=="1",
-                  MAX_CONTENT_LENGTH=1024*1024)
+                  MAX_CONTENT_LENGTH=11*1024*1024)
 if os.getenv("RENDER") == "true":
     app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_for=1)
     app.config["SESSION_COOKIE_SECURE"] = True
@@ -117,6 +117,42 @@ def login():
             return redirect(url_for("dashboard"))
         flash("Неверный логин или пароль.")
     return render_template("auth.html", register=False)
+
+@app.post("/predict")
+@login_required
+@limiter.limit("6 per minute")
+def predict():
+    from PIL import UnidentifiedImageError, Image
+    image = request.files.get("image")
+    if not image or not image.filename:
+        flash("Выберите изображение.")
+        return redirect(url_for("dashboard"))
+    image.stream.seek(0, 2)
+    size = image.stream.tell()
+    image.stream.seek(0)
+    if size > 10 * 1024 * 1024:
+        flash("Файл превышает 10 МБ.")
+        return redirect(url_for("dashboard"))
+    try:
+        from recognizer import recognize
+        card, confidence = recognize(image.stream)
+    except (ValueError, UnidentifiedImageError, Image.DecompressionBombError, OSError):
+        flash("Не удалось обработать изображение или загрузить модель.")
+        return redirect(url_for("dashboard"))
+    except Exception:
+        app.logger.exception("Recognition failed")
+        flash("Модель временно недоступна.")
+        return redirect(url_for("dashboard"))
+    with closing(connect()) as db, db:
+        db.execute("INSERT INTO predictions(user_id,card,confidence) VALUES (?,?,?)",
+                   (current_user.id, card, confidence))
+    ranks = dict(zip("ace two three four five six seven eight nine ten jack queen king".split(),
+                     "Туз 2 3 4 5 6 7 8 9 10 Валет Дама Король".split()))
+    suits = {"clubs": "Трефы", "diamonds": "Бубны", "hearts": "Червы", "spades": "Пики"}
+    parts = card.lower().split(" of ")
+    rank = ranks.get(parts[0], parts[0]) if len(parts) == 2 else "Джокер" if card.lower() == "joker" else card
+    suit = suits.get(parts[1], parts[1]) if len(parts) == 2 else "—"
+    return render_template("dashboard.html", result={"rank": rank, "suit": suit, "confidence": confidence})
 
 @app.get("/dashboard")
 @login_required
